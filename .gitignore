@@ -1,0 +1,7 @@
+.env
+voice.md
+jobs/
+__pycache__/
+*.pyc
+.venv/
+*.mp4
