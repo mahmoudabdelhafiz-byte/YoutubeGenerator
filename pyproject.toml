@@ -1,0 +1,20 @@
+[project]
+name = "ytgen"
+version = "0.1.0"
+description = "Idea to published YouTube video with an AI avatar, behind automatic quality gates and two human approvals"
+requires-python = ">=3.9"
+dependencies = []
+license = { text = "Proprietary" }
+
+[project.scripts]
+ytgen = "ytgen.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["ytgen*"]
+
+[tool.setuptools.package-data]
+ytgen = ["vendor/**/*"]
