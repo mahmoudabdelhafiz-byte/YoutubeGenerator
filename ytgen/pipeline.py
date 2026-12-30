@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from . import gates, writer
+from . import gates, shorts, writer
 from .avatar import get_provider
 from .jobs import FAILED, Job, new_job_id
 from .publish import get_publisher
@@ -21,9 +21,11 @@ class NotReady(RuntimeError):
     pass
 
 
-def create(settings, idea, minutes=8.0, audience=""):
+def create(settings, idea, minutes=8.0, audience="", short=False, daily="", product=None):
+    if short:
+        minutes = round(settings.short_seconds / 60, 2)
     job = Job(id=new_job_id(idea), idea=idea.strip(), minutes=float(minutes), audience=audience.strip(),
-              language=settings.language)
+              language=settings.language, format="short" if short else "long", daily=daily, product=dict(product or {}))
     job.move("new", "created")
     job.save(settings.jobs_dir)
     return job
@@ -35,18 +37,32 @@ def _llm(settings):
 
 
 def advance(settings, job, llm=None, avatar=None, publisher=None, wait=True, poll_seconds=20,
-            timeout_seconds=3600):
+            timeout_seconds=3600, media=None):
     root = settings.jobs_dir
     try:
         if job.state == "new":
             llm = llm or _llm(settings)
             job.hooks, job.script_checks, job.packages = [], [], []
             writer.write_hooks(llm, settings, job)
-            writer.write_script(llm, settings, job)
+            (shorts if job.format == "short" else writer).write_script(llm, settings, job)
             writer.write_package(llm, settings, job)
             writer.write_seo(llm, settings, job)
             job.move("awaiting_script_approval",
                      f'hook {job.hook["score"]} {job.hook["band"]}, title {job.package["score"]}')
+            write_review(settings, job)
+            job.save(root)
+            return job
+
+        if job.format == "short" and job.state in ("script_approved", "rendering"):
+            from .gemini import get_media
+            media = media or get_media(settings)
+            if job.state == "script_approved":
+                job.move("rendering", media.name)
+                job.save(root)
+            shorts.render(settings, job, media)
+            job.move("awaiting_final_approval",
+                     f'{job.render["duration"]:.0f}s, about ${job.render["estimated_cost_usd"]:.2f} of clips, checks '
+                     + ("ok" if shorts.checks_ok(job) else "need attention"))
             write_review(settings, job)
             job.save(root)
             return job
@@ -168,17 +184,27 @@ def _render_note(job):
         ("ok" if job.render_checks.get("chapters", {}).get("ok") else "need attention")
 
 
-def approve(settings, job, final=False, publish_at=None):
+def approve(settings, job, final=False, publish_at=None, by="reviewer"):
     if not final:
         if job.state != "awaiting_script_approval":
             raise NotReady(f"job is {job.state}; script approval happens at awaiting_script_approval")
-        job.move("script_approved", "approved by reviewer")
+        job.move("script_approved", f"approved by {by}")
     else:
         if job.state != "awaiting_final_approval":
             raise NotReady(f"job is {job.state}; final approval happens at awaiting_final_approval")
         if publish_at:
             job.publish["publish_at"] = publish_at
-        job.move("final_approved", "approved by reviewer" + (f", scheduled {publish_at}" if publish_at else ""))
+        job.move("final_approved", f"approved by {by}" + (f", scheduled {publish_at}" if publish_at else ""))
+    job.save(settings.jobs_dir)
+    return job
+
+
+def retry(settings, job):
+    """Put a failed job back where it was, keeping everything already written or rendered."""
+    if job.state != FAILED:
+        raise NotReady(f"job is {job.state}; only a failed job can be retried")
+    job.error = ""
+    job.move(job.history[-1]["from"], "retry")
     job.save(settings.jobs_dir)
     return job
 
@@ -217,11 +243,16 @@ def write_review(settings, job):
           f"{len(job.script_checks)} draft(s)", ""]
     for s in job.script.get("sections", []):
         L += [f"### {s['title']}", s["text"], ""]
+        if s.get("visual"):
+            L += [f"*Shot:* {s['visual']}", ""]
+    if job.script.get("claims"):
+        L += ["### Check these facts before publishing"] + [f"- [ ] {c}" for c in job.script["claims"]] + [""]
     if job.script.get("cta"):
         L += ["### Call to action", job.script["cta"], ""]
     L += ["## Description", job.seo.get("description", ""), "", "Tags: " + ", ".join(job.seo.get("tags", [])),
-          "", "Target queries: " + "; ".join(job.seo.get("queries", [])), "", "## Chapters",
-          "```", gates.chapters_block(job.chapters), "```"]
+          "", "Target queries: " + "; ".join(job.seo.get("queries", []))]
+    if job.chapters:
+        L += ["", "## Chapters", "```", gates.chapters_block(job.chapters), "```"]
     if job.render_checks:
         d = job.render_checks.get("deadair", {})
         L += ["", "## Rendered video checks",
@@ -233,8 +264,12 @@ def write_review(settings, job):
                      f" · {len(d.get('fillers', []))} filler · {len(d.get('repeats', []))} restart(s)")
             for g in d.get("long_gaps", [])[:10]:
                 L.append(f"  - {g['start']:.1f}s → {g['end']:.1f}s ({g['why']})")
-        c = job.render_checks.get("chapters", {})
-        L.append(f"- Chapters: {'ok' if c.get('ok') else '; '.join(c.get('problems', []))}")
+        n = job.render_checks.get("length")
+        if n:
+            L.append(f"- Length: {'ok' if n['ok'] else 'outside the target'} ({n['seconds']} s)")
+        c = job.render_checks.get("chapters")
+        if c:
+            L.append(f"- Chapters: {'ok' if c.get('ok') else '; '.join(c.get('problems', []))}")
     if job.state == "awaiting_script_approval":
         L += ["", "---", f"Approve: `python -m ytgen approve {job.id}`  ·  "
                          f"Rewrite: `python -m ytgen reject {job.id} \"what to change\"`"]

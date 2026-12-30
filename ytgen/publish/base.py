@@ -15,3 +15,7 @@ class Publisher:
 
     def publish(self, video_path, title, description, tags, thumbnail_path=None, publish_at=None) -> PublishResult:
         raise NotImplementedError
+
+    def visibility(self, video_id) -> str:
+        """public | private | unlisted | gone"""
+        raise NotImplementedError

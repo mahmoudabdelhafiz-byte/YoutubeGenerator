@@ -23,6 +23,16 @@ def good_script(hook=HOOK, words_per_section=(40, 40, 40, 30)):
     return {"sections": secs, "cta": "If this saved you a shift, follow for the next one."}
 
 
+def short_script(hook=HOOK):
+    return {"sections": [
+        {"title": "Hook", "text": hook, "visual": "Slow push over a container yard at dawn."},
+        {"title": "Insight", "text": "Every buried box forces extra crane moves, and each of those moves delays the truck "
+                                     "that is waiting behind it in the lane.", "visual": "A crane lifts one container."},
+        {"title": "Do this", "text": "So count the buried boxes first, then plan the stack around whatever leaves "
+                                     "the yard earliest tomorrow morning.", "visual": "An empty lane opens up."}],
+        "claims": ["Buried boxes force extra moves"]}
+
+
 class FakeLLM:
     def __init__(self, hooks=None, rewrites=None, scripts=None, packages=None):
         self.hooks = hooks or [HOOK, WEAK_HOOK]
@@ -41,6 +51,15 @@ class FakeLLM:
                     "hooks": [{"formula": "cost", "text": h} for h in self.hooks]}
         if step.startswith("hook-rewrite"):
             return {"hooks": self.rewrites.pop(0) if self.rewrites else []}
+        if step == "topic":
+            return {"topic": "why caches go stale" if "This video is for" not in user
+                    else f"angle {sum(c[0] == 'topic' for c in self.calls)} {len(user)}"}
+        if step.startswith("short-script"):
+            script = short_script()
+            if "This video is for" in user:
+                name = user.split("This video is for ")[1].split(",")[0]
+                script["sections"][2]["text"] += f" {name} can help."
+            return script
         if step.startswith("script"):
             return self.scripts.pop(0) if len(self.scripts) > 1 else self.scripts[0]
         if step.startswith("package"):

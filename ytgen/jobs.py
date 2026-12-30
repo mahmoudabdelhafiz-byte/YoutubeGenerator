@@ -25,6 +25,9 @@ class Job:
     audience: str = ""
     minutes: float = 8.0
     language: str = "en"
+    format: str = "long"                               # long (avatar) | short (vertical, generated clips)
+    product: dict = field(default_factory=dict)        # the product promoted, as it was in products.json
+    daily: str = ""                                    # YYYY-MM-DD when made by the daily run
     state: str = "new"
     notes: list = field(default_factory=list)          # reviewer notes fed back into the rewrite
     promise: str = ""

@@ -16,3 +16,6 @@ class MockPublisher(Publisher):
         self.uploads.append({"video": str(video_path), "title": title, "description": description, "tags": tags,
                              "publish_at": publish_at})
         return PublishResult("mock", vid, f"mock://youtube/{vid}", self.s.youtube_privacy)
+
+    def visibility(self, video_id):
+        return getattr(self, "now", {}).get(video_id, self.s.youtube_privacy)

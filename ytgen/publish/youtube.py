@@ -44,12 +44,25 @@ class YouTubePublisher(Publisher):
         if publish_at:
             status["privacyStatus"] = "private"   # YouTube requires private for a scheduled publish
             status["publishAt"] = publish_at
+        # YouTube rejects the whole upload over angle brackets or more than 500 characters of tags
+        plain = lambda t: t.replace("<", "‹").replace(">", "›")  # noqa: E731
+        kept, used = [], 0
+        for tag in (plain(t) for t in tags[:30]):
+            used += len(tag) + 3
+            if used > 500:
+                break
+            kept.append(tag)
         return {
-            "snippet": {"title": title[:100], "description": description[:5000], "tags": tags[:30],
+            "snippet": {"title": plain(title)[:100], "description": plain(description)[:5000], "tags": kept,
                         "categoryId": category_id, "defaultLanguage": language,
                         "defaultAudioLanguage": language},
             "status": status,
         }
+
+    def visibility(self, video_id):
+        r = http.get_json(f"https://www.googleapis.com/youtube/v3/videos?part=status&id={video_id}",
+                          {"authorization": f"Bearer {self.access_token()}"})
+        return r["items"][0]["status"]["privacyStatus"] if r.get("items") else "gone"
 
     def publish(self, video_path, title, description, tags, thumbnail_path=None, publish_at=None):
         token = self.access_token()

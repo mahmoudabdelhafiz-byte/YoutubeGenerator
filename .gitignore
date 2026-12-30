@@ -1,6 +1,8 @@
 .env
 voice.md
 jobs/
+topics.txt
+daily.log
 __pycache__/
 *.pyc
 .venv/

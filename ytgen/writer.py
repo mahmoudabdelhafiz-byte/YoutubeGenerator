@@ -6,7 +6,7 @@ Only when the gates pass does the job go to a person for approval, and only then
 """
 import re
 
-from . import gates
+from . import gates, products
 
 
 class GateFailed(RuntimeError):
@@ -35,7 +35,7 @@ def _system(settings, role):
     voice = settings.voice_profile().strip()
     lang = "Write in Arabic (Modern Standard, natural spoken register)." if settings.language == "ar" else \
         "Write in English."
-    base = (f"You are {role} for a YouTube channel whose videos are presented by an AI avatar that reads "
+    base = (f"You are {role} for a YouTube channel whose videos are voiced by an AI presenter that reads "
             f"the script aloud. {lang} Write for the ear: short sentences, plain words, no headings read aloud, "
             "no emojis, no URLs spoken out.")
     if voice:
@@ -45,9 +45,10 @@ def _system(settings, role):
 
 # ------------------------------------------------------------------ 1. promise + hooks
 def _notes(job):
+    facts = products.brief(job.product)
     if not job.notes:
-        return ""
-    return "\nReviewer notes on the previous version (apply all of them):\n- " + "\n- ".join(job.notes) + "\n"
+        return facts
+    return facts + "\nReviewer notes on the previous version (apply all of them):\n- " + "\n- ".join(job.notes) + "\n"
 
 
 def write_hooks(llm, settings, job):
@@ -203,18 +204,25 @@ def estimate_chapters(job, settings):
 
 
 def write_seo(llm, settings, job):
+    short = job.format == "short"
+    disclosure = ("Say that the footage and voice are AI-generated. End with 3 relevant hashtags, one of them #Shorts."
+                  if short else "Mention that the presenter is an AI avatar.")
+    if job.product:
+        disclosure += f" Name {job.product['name']} once. Do not write any web address (it is added automatically)."
     data = llm.json(_system(settings, "the YouTube SEO editor"), f"""Write the upload metadata.
 Title: {job.package["title"]}
 Promise: {job.promise}
 Script summary (section titles): {[s["title"] for s in job.script["sections"]]}
-
+{products.brief(job.product)}
 - description: 2 short paragraphs. The first 150 characters must work alone in search results and
-  restate the promise with the main search phrase. No chapter list (it is added automatically).
-  Mention that the presenter is an AI avatar.
+  restate the promise with the main search phrase. No chapter list.
+  {disclosure}
 - tags: 8-15 search phrases people actually type.
 - queries: the 3 search queries this video should rank for.
 JSON: {{"description": "...", "tags": ["..."], "queries": ["..."]}}""", step="seo")
     chapters, duration = estimate_chapters(job, settings)
+    if short:
+        chapters = []            # YouTube ignores chapters on a video this short
     job.chapters = chapters
     job.seo = {
         "description": (data.get("description") or "").strip(),
@@ -233,6 +241,8 @@ def avatar_text(job):
 
 def final_description(job):
     parts = [job.seo.get("description", "")]
+    if job.product:
+        parts.append(f"{job.product['name']}: https://{job.product['url']}")
     if job.chapters and gates.chapters_gate(job.chapters, job.render.get("duration") or
                                             job.seo.get("estimated_seconds", 0))["ok"]:
         parts.append(gates.chapters_block(job.chapters))

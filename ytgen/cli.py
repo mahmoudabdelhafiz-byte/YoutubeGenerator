@@ -5,6 +5,10 @@
     python -m ytgen approve <job>          # script approved -> run renders the avatar video
     python -m ytgen approve <job> --final [--at 2026-12-10T15:00:00Z]
     python -m ytgen reject <job> "make the hook about cost, not speed"
+    python -m ytgen new "Why your cache lies to you" --short --run
+    python -m ytgen daily                  # today's Short, start to finish (for cron)
+    python -m ytgen share                  # post approved Shorts to Facebook and Instagram (hourly cron)
+    python -m ytgen retry <job>            # continue a failed job without repaying for finished parts
     python -m ytgen status [<job>]
     python -m ytgen check-hook "your hook text"     # the gates on their own
     python -m ytgen check-title "title" "THUMB TEXT"
@@ -13,7 +17,7 @@ import argparse
 import json
 import sys
 
-from . import gates, pipeline
+from . import daily, gates, pipeline, share
 from .config import Settings, load_dotenv
 from .jobs import Job, list_jobs
 
@@ -34,6 +38,10 @@ def _print_job(settings, job):
         print(f"  title: {job.package['score']}  {job.package['title']}  [{job.package['thumbnail_text']}]")
     if job.publish.get("url"):
         print(f"  url:   {job.publish['url']}")
+    for name, x in job.publish.get("shares", {}).items():
+        note = {"shared": x.get("url", ""), "failed": x.get("error", ""),
+                "check": "may be live, look before reposting: " + x.get("error", "")}[x["state"]]
+        print(f"  {name}: {x['state']} {note}")
     if job.error:
         print(f"  error: {job.error}")
     review = job.folder(settings.jobs_dir) / "review.md"
@@ -49,10 +57,17 @@ def main(argv=None):
     n.add_argument("idea")
     n.add_argument("--minutes", type=float, default=8.0)
     n.add_argument("--audience", default="")
+    n.add_argument("--short", action="store_true", help="vertical Short with generated clips")
     n.add_argument("--run", action="store_true", help="write the script straight away")
     r = sub.add_parser("run", help="move a job forward until it needs you")
     r.add_argument("job")
     r.add_argument("--no-wait", action="store_true", help="do not wait for the render to finish")
+    d = sub.add_parser("daily", help="make today's Short, unattended")
+    d.add_argument("--topic", help="use this idea instead of the topics file")
+    d.add_argument("--product", help="promote this product today instead of the next in turn")
+    sub.add_parser("share", help="post Shorts that are now public on YouTube to Facebook and Instagram")
+    rt = sub.add_parser("retry", help="continue a failed job from where it stopped")
+    rt.add_argument("job")
     a = sub.add_parser("approve")
     a.add_argument("job")
     a.add_argument("--final", action="store_true", help="approve the rendered video for publishing")
@@ -83,9 +98,37 @@ def main(argv=None):
         return 0 if r["ok"] else 1
 
     if args.cmd == "new":
-        job = pipeline.create(settings, args.idea, args.minutes, args.audience)
+        job = pipeline.create(settings, args.idea, args.minutes, args.audience, short=args.short)
         if args.run:
             job = pipeline.advance(settings, job)
+        _print_job(settings, job)
+    elif args.cmd == "daily":
+        try:
+            job = daily.run(settings, topic=args.topic, product=args.product)
+        except (RuntimeError, ValueError, OSError) as e:
+            print(f"daily run stopped: {e}", file=sys.stderr)
+            return 1
+        _print_job(settings, job)
+        for claim in job.script.get("claims", []):
+            print(f"  check: {claim}")
+    elif args.cmd == "share":
+        try:
+            with daily.locked(settings):
+                jobs = share.run(settings)
+        except daily.Busy:
+            return 0
+        except (RuntimeError, ValueError, OSError) as e:
+            print(f"share stopped: {e}", file=sys.stderr)
+            return 1
+        for j in jobs:
+            _print_job(settings, j)
+        return 1 if any(x["state"] != "shared" for j in jobs for x in j.publish["shares"].values()) else 0
+    elif args.cmd == "retry":
+        try:
+            job = pipeline.advance(settings, pipeline.retry(settings, _job(settings, args.job)))
+        except pipeline.NotReady as e:
+            print(e, file=sys.stderr)
+            return 2
         _print_job(settings, job)
     elif args.cmd == "run":
         job = pipeline.advance(settings, _job(settings, args.job), wait=not args.no_wait)
